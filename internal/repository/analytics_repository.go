@@ -23,6 +23,10 @@ func NewAnalyticsRepository(db *gorm.DB) *AnalyticsRepository {
 }
 
 func (r *AnalyticsRepository) DashboardStats(ctx context.Context, scope model.Scope, rng model.DateRange) (model.DashboardStats, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets") {
+		return model.DashboardStats{}, nil
+	}
+
 	var stats model.DashboardStats
 
 	timeRangeFrom := rng.From
@@ -57,6 +61,10 @@ func (r *AnalyticsRepository) DashboardStats(ctx context.Context, scope model.Sc
 }
 
 func (r *AnalyticsRepository) CleaningAreaActivity(ctx context.Context, scope model.Scope, rng model.DateRange) ([]model.CleaningAreaActivity, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets") {
+		return nil, nil
+	}
+
 	type row struct {
 		CleaningAreaID uuid.UUID
 		Trips          int64
@@ -107,6 +115,10 @@ func (r *AnalyticsRepository) CleaningAreaActivity(ctx context.Context, scope mo
 }
 
 func (r *AnalyticsRepository) CleaningAreaAnalytics(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) ([]model.CleaningAreaAnalytics, error) {
+	if !r.relationExists(ctx, "mv_cleaning_area_daily") {
+		return nil, nil
+	}
+
 	type row struct {
 		CleaningAreaID uuid.UUID
 		Name           *string
@@ -184,6 +196,10 @@ func (r *AnalyticsRepository) CleaningAreaAnalytics(ctx context.Context, scope m
 }
 
 func (r *AnalyticsRepository) ContractorActivitySplit(ctx context.Context, scope model.Scope, rng model.DateRange) (active []model.EntityMetric, idle []model.EntityMetric, err error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets", "organizations") {
+		return nil, nil, nil
+	}
+
 	type activeRow struct {
 		ID     uuid.UUID
 		Name   string
@@ -263,6 +279,10 @@ func (r *AnalyticsRepository) ContractorActivitySplit(ctx context.Context, scope
 }
 
 func (r *AnalyticsRepository) CameraLoad(ctx context.Context, rng model.DateRange) ([]model.CameraLoadMetric, error) {
+	if !r.tablesAvailable(ctx, "cameras", "polygons", "trips", "lpr_events", "volume_events") {
+		return nil, nil
+	}
+
 	type row struct {
 		CameraID     uuid.UUID
 		CameraName   string
@@ -334,6 +354,10 @@ func (r *AnalyticsRepository) CameraLoad(ctx context.Context, rng model.DateRang
 }
 
 func (r *AnalyticsRepository) ContractProgress(ctx context.Context, scope model.Scope) ([]model.ContractProgress, error) {
+	if !r.tablesAvailable(ctx, "contracts", "organizations", "contract_usage") {
+		return nil, nil
+	}
+
 	type row struct {
 		ContractID     uuid.UUID
 		Name           string
@@ -408,6 +432,9 @@ func (r *AnalyticsRepository) ContractProgress(ctx context.Context, scope model.
 }
 
 func (r *AnalyticsRepository) MapStates(ctx context.Context, scope model.Scope, rng model.DateRange) (areas []model.MapAreaState, polygons []model.MapPolygonState, cameras []model.MapCameraState, err error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets") {
+		return nil, nil, nil, nil
+	}
 	areaActivity, err := r.CleaningAreaActivity(ctx, scope, rng)
 	if err != nil {
 		return nil, nil, nil, err
@@ -422,81 +449,89 @@ func (r *AnalyticsRepository) MapStates(ctx context.Context, scope model.Scope, 
 		})
 	}
 
-	type polygonRow struct {
-		PolygonID uuid.UUID
-		Name      string
-		TripCount int64
-		Volume    float64
-	}
-	var polygonRows []polygonRow
+	if r.tablesAvailable(ctx, "polygons") {
+		type polygonRow struct {
+			PolygonID uuid.UUID
+			Name      string
+			TripCount int64
+			Volume    float64
+		}
+		var polygonRows []polygonRow
 
-	polyQuery := r.db.WithContext(ctx).
-		Table("trips tr").
-		Select(`tr.polygon_id AS polygon_id,
+		polyQuery := r.db.WithContext(ctx).
+			Table("trips tr").
+			Select(`tr.polygon_id AS polygon_id,
 			COALESCE(p.name, 'Polygon') AS name,
 			COUNT(*) AS trip_count,
 			COALESCE(SUM(tr.detected_volume_entry), 0) AS volume`).
-		Joins("LEFT JOIN polygons p ON p.id = tr.polygon_id").
-		Joins("LEFT JOIN tickets t ON t.id = tr.ticket_id").
-		Where("tr.polygon_id IS NOT NULL AND tr.entry_at BETWEEN ? AND ?", rng.From, rng.To).
-		Group("tr.polygon_id, p.name")
+			Joins("LEFT JOIN polygons p ON p.id = tr.polygon_id").
+			Joins("LEFT JOIN tickets t ON t.id = tr.ticket_id").
+			Where("tr.polygon_id IS NOT NULL AND tr.entry_at BETWEEN ? AND ?", rng.From, rng.To).
+			Group("tr.polygon_id, p.name")
 
-	polyQuery = applyTripScope(polyQuery, scope)
+		polyQuery = applyTripScope(polyQuery, scope)
 
-	if err := polyQuery.Scan(&polygonRows).Error; err != nil {
-		return nil, nil, nil, err
+		if err := polyQuery.Scan(&polygonRows).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		for _, row := range polygonRows {
+			polygons = append(polygons, model.MapPolygonState{
+				ID:        row.PolygonID,
+				Name:      row.Name,
+				TripCount: row.TripCount,
+				VolumeM3:  row.Volume,
+			})
+		}
 	}
-	for _, row := range polygonRows {
-		polygons = append(polygons, model.MapPolygonState{
-			ID:        row.PolygonID,
-			Name:      row.Name,
-			TripCount: row.TripCount,
-			VolumeM3:  row.Volume,
-		})
-	}
 
-	type cameraRow struct {
-		ID     uuid.UUID
-		Name   string
-		Events int64
-		Errors int64
-	}
-	var cameraRows []cameraRow
+	if r.tablesAvailable(ctx, "cameras", "lpr_events", "trips") {
+		type cameraRow struct {
+			ID     uuid.UUID
+			Name   string
+			Events int64
+			Errors int64
+		}
+		var cameraRows []cameraRow
 
-	cameraQuery := r.db.WithContext(ctx).
-		Table("cameras c").
-		Select(`c.id, c.name,
+		cameraQuery := r.db.WithContext(ctx).
+			Table("cameras c").
+			Select(`c.id, c.name,
 			COALESCE(events.cnt, 0) AS events,
 			COALESCE(errors.cnt, 0) AS errors`).
-		Joins(`LEFT JOIN (
+			Joins(`LEFT JOIN (
 			SELECT camera_id, COUNT(*) AS cnt
 			FROM lpr_events
 			WHERE detected_at BETWEEN ? AND ?
 			GROUP BY camera_id
 		) AS events ON events.camera_id = c.id`, rng.From, rng.To).
-		Joins(`LEFT JOIN (
+			Joins(`LEFT JOIN (
 			SELECT camera_id, COUNT(*) AS cnt
 			FROM trips
 			WHERE camera_id IS NOT NULL AND status <> 'OK' AND entry_at BETWEEN ? AND ?
 			GROUP BY camera_id
 		) AS errors ON errors.camera_id = c.id`, rng.From, rng.To)
 
-	if err := cameraQuery.Scan(&cameraRows).Error; err != nil {
-		return nil, nil, nil, err
-	}
-	for _, row := range cameraRows {
-		cameras = append(cameras, model.MapCameraState{
-			ID:          row.ID,
-			Name:        row.Name,
-			Events:      row.Events,
-			ErrorEvents: row.Errors,
-		})
+		if err := cameraQuery.Scan(&cameraRows).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		for _, row := range cameraRows {
+			cameras = append(cameras, model.MapCameraState{
+				ID:          row.ID,
+				Name:        row.Name,
+				Events:      row.Events,
+				ErrorEvents: row.Errors,
+			})
+		}
 	}
 
 	return areas, polygons, cameras, nil
 }
 
 func (r *AnalyticsRepository) TripSeries(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) ([]model.SeriesPoint, error) {
+	if !r.relationExists(ctx, "mv_trip_daily") {
+		return nil, nil
+	}
+
 	group := buildDateTrunc(filter.GroupBy)
 	var rows []model.SeriesPoint
 
@@ -523,6 +558,10 @@ func (r *AnalyticsRepository) TripSeries(ctx context.Context, scope model.Scope,
 }
 
 func (r *AnalyticsRepository) TripVolumeSeries(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) ([]model.SeriesPoint, error) {
+	if !r.relationExists(ctx, "mv_trip_daily") {
+		return nil, nil
+	}
+
 	group := buildDateTrunc(filter.GroupBy)
 	var rows []model.SeriesPoint
 
@@ -549,6 +588,10 @@ func (r *AnalyticsRepository) TripVolumeSeries(ctx context.Context, scope model.
 }
 
 func (r *AnalyticsRepository) TopDrivers(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter, limit int) ([]model.EntityMetric, error) {
+	if !r.tablesAvailable(ctx, "trips", "drivers", "tickets") {
+		return nil, nil
+	}
+
 	var rows []struct {
 		ID     uuid.UUID
 		Name   string
@@ -595,6 +638,10 @@ func (r *AnalyticsRepository) TopDrivers(ctx context.Context, scope model.Scope,
 }
 
 func (r *AnalyticsRepository) TopContractors(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter, limit int) ([]model.EntityMetric, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets", "organizations") {
+		return nil, nil
+	}
+
 	var rows []struct {
 		ID     uuid.UUID
 		Name   string
@@ -641,6 +688,10 @@ func (r *AnalyticsRepository) TopContractors(ctx context.Context, scope model.Sc
 }
 
 func (r *AnalyticsRepository) TripDurationStats(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) (model.TripDurationStats, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets") {
+		return model.TripDurationStats{}, nil
+	}
+
 	var stats model.TripDurationStats
 
 	query := r.db.WithContext(ctx).
@@ -663,6 +714,10 @@ func (r *AnalyticsRepository) TripDurationStats(ctx context.Context, scope model
 }
 
 func (r *AnalyticsRepository) TripVolumeStats(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) (model.TripVolumeStats, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets") {
+		return model.TripVolumeStats{}, nil
+	}
+
 	var stats model.TripVolumeStats
 
 	query := r.db.WithContext(ctx).
@@ -683,6 +738,10 @@ func (r *AnalyticsRepository) TripVolumeStats(ctx context.Context, scope model.S
 }
 
 func (r *AnalyticsRepository) TripDetails(ctx context.Context, scope model.Scope, tripID uuid.UUID) (*model.TripDetails, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets") {
+		return nil, gorm.ErrRecordNotFound
+	}
+
 	type row struct {
 		TripID              uuid.UUID
 		TicketID            *uuid.UUID
@@ -801,6 +860,10 @@ func (r *AnalyticsRepository) resolveTripEvents(ctx context.Context, entryLpr, e
 }
 
 func (r *AnalyticsRepository) ViolationSeries(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) ([]model.SeriesPoint, error) {
+	if !r.relationExists(ctx, "mv_violation_daily") {
+		return nil, nil
+	}
+
 	group := buildDateTrunc(filter.GroupBy)
 	var rows []model.SeriesPoint
 
@@ -819,6 +882,10 @@ func (r *AnalyticsRepository) ViolationSeries(ctx context.Context, scope model.S
 }
 
 func (r *AnalyticsRepository) ViolationBreakdown(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) ([]model.ViolationBreakdown, error) {
+	if !r.relationExists(ctx, "mv_violation_daily") {
+		return nil, nil
+	}
+
 	var rows []struct {
 		Type  string
 		Count int64
@@ -857,12 +924,15 @@ func (r *AnalyticsRepository) ViolationBreakdown(ctx context.Context, scope mode
 }
 
 func (r *AnalyticsRepository) ViolationLeaders(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter, column string, limit int) ([]model.EntityMetric, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets") {
+		return nil, nil
+	}
+
 	var rows []struct {
 		ID    uuid.UUID
 		Name  string
 		Count int64
 	}
-
 	var nameExpr string
 	switch column {
 	case "t.contractor_id":
@@ -923,6 +993,10 @@ func (r *AnalyticsRepository) ViolationLeaders(ctx context.Context, scope model.
 }
 
 func (r *AnalyticsRepository) ContractorPerformance(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter, limit int) ([]model.ContractorPerformance, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets", "organizations") {
+		return nil, nil
+	}
+
 	var rows []struct {
 		ID            uuid.UUID
 		Name          string
@@ -970,6 +1044,10 @@ func (r *AnalyticsRepository) ContractorPerformance(ctx context.Context, scope m
 }
 
 func (r *AnalyticsRepository) DriverPerformance(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter, limit int) ([]model.DriverPerformance, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets", "drivers") {
+		return nil, nil
+	}
+
 	var rows []struct {
 		ID            uuid.UUID
 		Name          string
@@ -1016,6 +1094,10 @@ func (r *AnalyticsRepository) DriverPerformance(ctx context.Context, scope model
 }
 
 func (r *AnalyticsRepository) DriverKPIs(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) ([]model.DriverKPI, error) {
+	if !r.tablesAvailable(ctx, "trips", "drivers", "tickets", "organizations") {
+		return nil, nil
+	}
+
 	type row struct {
 		ID             uuid.UUID
 		Name           string
@@ -1078,6 +1160,10 @@ func (r *AnalyticsRepository) DriverKPIs(ctx context.Context, scope model.Scope,
 }
 
 func (r *AnalyticsRepository) VehiclePerformance(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter, limit int) ([]model.VehiclePerformance, error) {
+	if !r.tablesAvailable(ctx, "trips", "tickets", "vehicles") {
+		return nil, nil
+	}
+
 	var rows []struct {
 		ID            uuid.UUID
 		PlateNumber   string
@@ -1124,6 +1210,10 @@ func (r *AnalyticsRepository) VehiclePerformance(ctx context.Context, scope mode
 }
 
 func (r *AnalyticsRepository) VehicleKPIs(ctx context.Context, scope model.Scope, filter model.AnalyticsFilter) ([]model.VehicleKPI, error) {
+	if !r.tablesAvailable(ctx, "trips", "vehicles", "tickets", "organizations") {
+		return nil, nil
+	}
+
 	type row struct {
 		ID             uuid.UUID
 		PlateNumber    string
@@ -1191,6 +1281,10 @@ func (r *AnalyticsRepository) VehicleKPIs(ctx context.Context, scope model.Scope
 }
 
 func (r *AnalyticsRepository) TechnicalAnalytics(ctx context.Context, rng model.DateRange) (model.TechnicalAnalytics, error) {
+	if !r.tablesAvailable(ctx, "cameras") {
+		return model.TechnicalAnalytics{}, nil
+	}
+
 	cameras, err := r.CameraLoad(ctx, rng)
 	if err != nil {
 		return model.TechnicalAnalytics{}, err
@@ -1205,13 +1299,14 @@ func (r *AnalyticsRepository) TechnicalAnalytics(ctx context.Context, rng model.
 	}
 	var polygonRows []polygonRow
 
-	polyQuery := r.db.WithContext(ctx).
-		Table("polygons p").
-		Select(`p.id, p.name,
+	if r.tablesAvailable(ctx, "polygons", "trips") {
+		polyQuery := r.db.WithContext(ctx).
+			Table("polygons p").
+			Select(`p.id, p.name,
 			COALESCE(trip_data.trip_count, 0) AS trip_count,
 			COALESCE(trip_data.volume_m3, 0) AS volume,
 			COALESCE(trip_data.errors, 0) AS errors`).
-		Joins(`LEFT JOIN (
+			Joins(`LEFT JOIN (
 			SELECT tr.polygon_id,
 				COUNT(*) AS trip_count,
 				COALESCE(SUM(tr.detected_volume_entry), 0) AS volume_m3,
@@ -1221,8 +1316,9 @@ func (r *AnalyticsRepository) TechnicalAnalytics(ctx context.Context, rng model.
 			GROUP BY tr.polygon_id
 		) AS trip_data ON trip_data.polygon_id = p.id`, rng.From, rng.To)
 
-	if err := polyQuery.Scan(&polygonRows).Error; err != nil {
-		return model.TechnicalAnalytics{}, err
+		if err := polyQuery.Scan(&polygonRows).Error; err != nil {
+			return model.TechnicalAnalytics{}, err
+		}
 	}
 
 	polygons := make([]model.PolygonLoadMetric, 0, len(polygonRows))
@@ -1244,8 +1340,10 @@ func (r *AnalyticsRepository) TechnicalAnalytics(ctx context.Context, rng model.
 	}
 
 	var lastEventValue sql.NullTime
-	eventQuery := r.db.WithContext(ctx).
-		Raw(`
+	var lastEvent *time.Time
+	if r.tablesAvailable(ctx, "lpr_events", "volume_events") {
+		eventQuery := r.db.WithContext(ctx).
+			Raw(`
 			SELECT MAX(ts) AS last_event
 			FROM (
 				SELECT detected_at AS ts FROM lpr_events WHERE detected_at BETWEEN ? AND ?
@@ -1253,13 +1351,13 @@ func (r *AnalyticsRepository) TechnicalAnalytics(ctx context.Context, rng model.
 				SELECT detected_at AS ts FROM volume_events WHERE detected_at BETWEEN ? AND ?
 			) AS union_events
 		`, rng.From, rng.To, rng.From, rng.To)
-	if err := eventQuery.Scan(&lastEventValue).Error; err != nil {
-		return model.TechnicalAnalytics{}, err
-	}
-	var lastEvent *time.Time
-	if lastEventValue.Valid {
-		t := lastEventValue.Time
-		lastEvent = &t
+		if err := eventQuery.Scan(&lastEventValue).Error; err != nil {
+			return model.TechnicalAnalytics{}, err
+		}
+		if lastEventValue.Valid {
+			t := lastEventValue.Time
+			lastEvent = &t
+		}
 	}
 
 	errorRate := 0.0
@@ -1368,6 +1466,31 @@ func clamp(value float64) float64 {
 		return 0
 	}
 	return value
+}
+
+func (r *AnalyticsRepository) relationExists(ctx context.Context, name string) bool {
+	var exists bool
+	err := r.db.WithContext(ctx).
+		Raw(`SELECT EXISTS (
+			SELECT 1
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relname = ? AND c.relkind IN ('r','m','v') AND n.nspname = 'public'
+		)`, name).
+		Scan(&exists).Error
+	if err != nil {
+		return false
+	}
+	return exists
+}
+
+func (r *AnalyticsRepository) tablesAvailable(ctx context.Context, names ...string) bool {
+	for _, name := range names {
+		if !r.relationExists(ctx, name) {
+			return false
+		}
+	}
+	return true
 }
 
 func applyMVTripScope(query *gorm.DB, scope model.Scope) *gorm.DB {

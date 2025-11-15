@@ -12,7 +12,8 @@ var migrationStatements = []string{
 	`CREATE EXTENSION IF NOT EXISTS "postgis";`,
 	`DO $$
 	BEGIN
-		IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_trip_daily') THEN
+		IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'trips') AND
+		   NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_trip_daily') THEN
 			CREATE MATERIALIZED VIEW mv_trip_daily AS
 			SELECT
 				DATE_TRUNC('day', tr.entry_at) AS bucket,
@@ -31,11 +32,18 @@ var migrationStatements = []string{
 		END IF;
 	END
 	$$;`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_trip_daily_bucket ON mv_trip_daily (bucket);`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_trip_daily_contractor ON mv_trip_daily (contractor_id, created_by_org_id);`,
 	`DO $$
 	BEGIN
-		IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_violation_daily') THEN
+		IF EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_trip_daily') THEN
+			CREATE INDEX IF NOT EXISTS idx_mv_trip_daily_bucket ON mv_trip_daily (bucket);
+			CREATE INDEX IF NOT EXISTS idx_mv_trip_daily_contractor ON mv_trip_daily (contractor_id, created_by_org_id);
+		END IF;
+	END
+	$$;`,
+	`DO $$
+	BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'trips') AND
+		   NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_violation_daily') THEN
 			CREATE MATERIALIZED VIEW mv_violation_daily AS
 			SELECT
 				DATE_TRUNC('day', tr.entry_at) AS bucket,
@@ -52,11 +60,18 @@ var migrationStatements = []string{
 		END IF;
 	END
 	$$;`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_violation_daily_bucket ON mv_violation_daily (bucket);`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_violation_daily_contractor ON mv_violation_daily (contractor_id, created_by_org_id);`,
 	`DO $$
 	BEGIN
-		IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_contract_daily') THEN
+		IF EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_violation_daily') THEN
+			CREATE INDEX IF NOT EXISTS idx_mv_violation_daily_bucket ON mv_violation_daily (bucket);
+			CREATE INDEX IF NOT EXISTS idx_mv_violation_daily_contractor ON mv_violation_daily (contractor_id, created_by_org_id);
+		END IF;
+	END
+	$$;`,
+	`DO $$
+	BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'trips') AND
+		   NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_contract_daily') THEN
 			CREATE MATERIALIZED VIEW mv_contract_daily AS
 			SELECT
 				DATE_TRUNC('day', tr.entry_at) AS bucket,
@@ -72,11 +87,18 @@ var migrationStatements = []string{
 		END IF;
 	END
 	$$;`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_contract_daily_bucket ON mv_contract_daily (bucket);`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_contract_daily_contract ON mv_contract_daily (contract_id);`,
 	`DO $$
 	BEGIN
-		IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_cleaning_area_daily') THEN
+		IF EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_contract_daily') THEN
+			CREATE INDEX IF NOT EXISTS idx_mv_contract_daily_bucket ON mv_contract_daily (bucket);
+			CREATE INDEX IF NOT EXISTS idx_mv_contract_daily_contract ON mv_contract_daily (contract_id);
+		END IF;
+	END
+	$$;`,
+	`DO $$
+	BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'trips') AND
+		   NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_cleaning_area_daily') THEN
 			CREATE MATERIALIZED VIEW mv_cleaning_area_daily AS
 			SELECT
 				DATE_TRUNC('day', tr.entry_at) AS bucket,
@@ -96,8 +118,14 @@ var migrationStatements = []string{
 		END IF;
 	END
 	$$;`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_cleaning_area_daily_bucket ON mv_cleaning_area_daily (bucket);`,
-	`CREATE INDEX IF NOT EXISTS idx_mv_cleaning_area_daily_area ON mv_cleaning_area_daily (cleaning_area_id);`,
+	`DO $$
+	BEGIN
+		IF EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'mv_cleaning_area_daily') THEN
+			CREATE INDEX IF NOT EXISTS idx_mv_cleaning_area_daily_bucket ON mv_cleaning_area_daily (bucket);
+			CREATE INDEX IF NOT EXISTS idx_mv_cleaning_area_daily_area ON mv_cleaning_area_daily (cleaning_area_id);
+		END IF;
+	END
+	$$;`,
 }
 
 func runMigrations(db *gorm.DB) error {
